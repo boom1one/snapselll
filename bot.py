@@ -41,6 +41,7 @@ user_states = {}
 publish_queue = deque()
 queue_lock = threading.Lock()
 last_publish_time = 0
+queue_notified_users = {}  # Для отслеживания уведомлений о публикации
 
 # ========== ШАБЛОН ДЛЯ ЗАМЕНЫ ==========
 REPLACEMENT_TEMPLATE = """🔒Задание закончилось!
@@ -211,9 +212,17 @@ def delete_message(chat_id, message_id):
         logger.error(f"Ошибка удаления сообщения: {e}")
         return {"ok": False, "error": str(e)}
 
-def send_to_channel_with_queue(chat_id, text=None, photo_url=None, is_auto=False, auto_pub_id=None):
+def format_time(seconds):
+    """Форматирование времени"""
+    minutes = int(seconds // 60)
+    seconds = int(seconds % 60)
+    if minutes > 0:
+        return f"{minutes} мин {seconds} сек"
+    return f"{seconds} сек"
+
+def send_to_channel_with_queue(chat_id, text=None, photo_url=None, is_auto=False, auto_pub_id=None, notify_user=True):
     """Отправка в канал с очередью"""
-    global last_publish_time
+    global last_publish_time, queue_notified_users
     
     with queue_lock:
         current_time = time.time()
@@ -221,7 +230,16 @@ def send_to_channel_with_queue(chat_id, text=None, photo_url=None, is_auto=False
         
         if time_since_last < PUBLISH_COOLDOWN_SECONDS:
             wait_time = PUBLISH_COOLDOWN_SECONDS - time_since_last
-            logger.info(f"⏳ КД активна, публикация будет через {wait_time:.0f} секунд")
+            
+            # Уведомляем пользователя о КД
+            if notify_user:
+                notify_text = (
+                    f"⏳ *Публикация поставлена в очередь!*\n\n"
+                    f"В данный момент действует *кулдаун {PUBLISH_COOLDOWN_SECONDS//60} минут* между публикациями.\n"
+                    f"Ваша публикация будет опубликована через *{format_time(wait_time)}*.\n\n"
+                    f"✅ Вы получите уведомление, когда публикация будет отправлена."
+                )
+                send_message(chat_id, notify_text)
             
             # Добавляем в очередь
             publish_queue.append({
@@ -230,7 +248,8 @@ def send_to_channel_with_queue(chat_id, text=None, photo_url=None, is_auto=False
                 "photo_url": photo_url,
                 "is_auto": is_auto,
                 "auto_pub_id": auto_pub_id,
-                "timestamp": current_time
+                "timestamp": current_time,
+                "notify_user": notify_user
             })
             
             # Запускаем обработку очереди, если не запущена
@@ -241,7 +260,8 @@ def send_to_channel_with_queue(chat_id, text=None, photo_url=None, is_auto=False
             return {"ok": True, "queued": True, "wait_time": wait_time}
         else:
             # Отправляем сразу
-            return send_to_channel(chat_id, text, photo_url, is_auto, auto_pub_id)
+            result = send_to_channel(chat_id, text, photo_url, is_auto, auto_pub_id)
+            return result
 
 def process_queue():
     """Обработка очереди публикаций"""
@@ -271,6 +291,19 @@ def process_queue():
             item.get("is_auto", False),
             item.get("auto_pub_id")
         )
+        
+        # Уведомляем пользователя об отправке
+        if item.get("notify_user", True) and not item.get("is_auto", False):
+            if result.get("ok"):
+                send_message(
+                    item["chat_id"],
+                    "✅ *Ваша публикация успешно отправлена в канал!*"
+                )
+            else:
+                send_message(
+                    item["chat_id"],
+                    f"❌ *Ошибка при отправке публикации!*\n\nПричина: {result.get('description', 'Неизвестная ошибка')}"
+                )
         
         # Если это авто-публикация, обновляем счетчик
         if item.get("is_auto", False) and item.get("auto_pub_id"):
@@ -454,6 +487,7 @@ def handle_start(chat_id):
         "Здесь вы можете:\n"
         "• *Выложить публикацию* в канал с автоматической заменой\n"
         "• *Настроить автопубликации* - периодическая публикация постов\n\n"
+        f"⏱ *Кулдаун между публикациями: {PUBLISH_COOLDOWN_SECONDS//60} минут*\n\n"
         "Выберите действие ниже 👇"
     )
     send_message(chat_id, text, reply_markup=get_main_keyboard())
@@ -476,7 +510,7 @@ def handle_publish_callback(chat_id):
         chat_id,
         "📝 *Отправьте текст публикации* или *фото* с подписью, которые вы хотите выложить в канал.\n\n"
         "Если отправляете фото, добавьте к нему подпись в виде текста.\n\n"
-        "Это может быть любой текст, ссылки, или форматирование.",
+        f"⏱ *Важно:* При действующем кулдауне публикация будет поставлена в очередь и вы получите уведомление.",
         reply_markup=get_back_keyboard()
     )
 
@@ -506,7 +540,8 @@ def handle_create_auto_callback(chat_id):
     send_message(
         chat_id,
         "📝 *Отправьте текст публикации* или *фото* с подписью для автопубликации.\n\n"
-        "Если отправляете фото, добавьте к нему подпись в виде текста.",
+        "Если отправляете фото, добавьте к нему подпись в виде текста.\n\n"
+        f"⏱ *Важно:* Автопубликации также подчиняются общему кулдауну.",
         reply_markup=get_back_keyboard()
     )
 
@@ -655,7 +690,15 @@ def handle_publish_time(chat_id, text):
         return
     
     try:
-        result = send_to_channel_with_queue(chat_id, publish_text, publish_photo)
+        # Отправляем с уведомлением о КД
+        result = send_to_channel_with_queue(chat_id, publish_text, publish_photo, notify_user=True)
+        
+        if result.get("queued"):
+            # Публикация в очереди, уведомление уже отправлено
+            user_states.pop(chat_id, None)
+            user_data[chat_id].pop("publish_text", None)
+            user_data[chat_id].pop("publish_photo", None)
+            return
         
         if result.get("ok"):
             message_id = result["result"]["message_id"]
@@ -901,71 +944,74 @@ def handle_pin_days(chat_id, text):
 def send_auto_publication(chat_id, auto_pub):
     """Отправка одной автопубликации"""
     try:
+        # Автопубликации не уведомляют пользователя о КД
         result = send_to_channel_with_queue(
             chat_id, 
             auto_pub["text"], 
             auto_pub.get("photo"),
             is_auto=True,
-            auto_pub_id=auto_pub["id"]
+            auto_pub_id=auto_pub["id"],
+            notify_user=False  # Не уведомляем о КД для авто-публикаций
         )
         
-        if result.get("ok"):
-            message_id = result["result"]["message_id"]
-            auto_pub["published_count"] += 1
-            
-            if auto_pub.get("should_pin", False):
-                if auto_pub.get("current_pinned_id"):
-                    unpin_message(CHANNEL_ID, auto_pub["current_pinned_id"])
+        if result.get("ok") or result.get("queued"):
+            if result.get("ok"):
+                message_id = result["result"]["message_id"]
+                auto_pub["published_count"] += 1
                 
-                pin_message(CHANNEL_ID, message_id)
-                auto_pub["current_pinned_id"] = message_id
+                if auto_pub.get("should_pin", False):
+                    if auto_pub.get("current_pinned_id"):
+                        unpin_message(CHANNEL_ID, auto_pub["current_pinned_id"])
+                    
+                    pin_message(CHANNEL_ID, message_id)
+                    auto_pub["current_pinned_id"] = message_id
+                    
+                    # Планируем открепление
+                    unpin_at = datetime.now() + timedelta(days=auto_pub["unpin_days"])
+                    auto_pub["unpin_at"] = unpin_at.isoformat()
+                    schedule_auto_unpin(chat_id, auto_pub)
                 
-                # Планируем открепление
-                unpin_at = datetime.now() + timedelta(days=auto_pub["unpin_days"])
-                auto_pub["unpin_at"] = unpin_at.isoformat()
-                schedule_auto_unpin(chat_id, auto_pub)
-            
-            logger.info(f"✅ Автопубликация {auto_pub['id']} отправлена ({auto_pub['published_count']}/{auto_pub['total_count']})")
-            save_data()
-            
-            if auto_pub["published_count"] <= auto_pub["total_count"]:
-                current_template = REPLACEMENT_TEMPLATE
-                
-                publication = {
-                    "message_id": message_id,
-                    "replace_at": datetime.now() + timedelta(minutes=auto_pub["interval_minutes"]),
-                    "template": current_template,
-                    "chat_id": CHANNEL_ID,
-                    "is_auto": True,
-                    "auto_id": auto_pub["id"],
-                    "has_photo": bool(auto_pub.get("photo"))
-                }
-                
-                if "publications" not in user_data[chat_id]:
-                    user_data[chat_id]["publications"] = []
-                
-                user_data[chat_id]["publications"].append(publication)
+                logger.info(f"✅ Автопубликация {auto_pub['id']} отправлена ({auto_pub['published_count']}/{auto_pub['total_count']})")
                 save_data()
                 
-                schedule_replacement(chat_id, publication)
-            
-            if auto_pub["published_count"] >= auto_pub["total_count"]:
-                auto_pub["active"] = False
-                save_data()
-                logger.info(f"✅ Автопубликация {auto_pub['id']} завершена")
-                
-                if auto_pub.get("should_pin", False) and auto_pub.get("current_pinned_id"):
-                    unpin_message(CHANNEL_ID, auto_pub["current_pinned_id"])
-                    auto_pub["current_pinned_id"] = None
+                if auto_pub["published_count"] <= auto_pub["total_count"]:
+                    current_template = REPLACEMENT_TEMPLATE
+                    
+                    publication = {
+                        "message_id": message_id,
+                        "replace_at": datetime.now() + timedelta(minutes=auto_pub["interval_minutes"]),
+                        "template": current_template,
+                        "chat_id": CHANNEL_ID,
+                        "is_auto": True,
+                        "auto_id": auto_pub["id"],
+                        "has_photo": bool(auto_pub.get("photo"))
+                    }
+                    
+                    if "publications" not in user_data[chat_id]:
+                        user_data[chat_id]["publications"] = []
+                    
+                    user_data[chat_id]["publications"].append(publication)
                     save_data()
+                    
+                    schedule_replacement(chat_id, publication)
                 
-                send_message(
-                    chat_id,
-                    f"✅ *Автопубликация завершена!*\n\n"
-                    f"Все *{auto_pub['total_count']}* публикаций отправлены.\n"
-                    f"📝 Текст: `{auto_pub['text'][:50]}{'...' if len(auto_pub['text']) > 50 else ''}`",
-                    reply_markup=get_auto_publish_keyboard()
-                )
+                if auto_pub["published_count"] >= auto_pub["total_count"]:
+                    auto_pub["active"] = False
+                    save_data()
+                    logger.info(f"✅ Автопубликация {auto_pub['id']} завершена")
+                    
+                    if auto_pub.get("should_pin", False) and auto_pub.get("current_pinned_id"):
+                        unpin_message(CHANNEL_ID, auto_pub["current_pinned_id"])
+                        auto_pub["current_pinned_id"] = None
+                        save_data()
+                    
+                    send_message(
+                        chat_id,
+                        f"✅ *Автопубликация завершена!*\n\n"
+                        f"Все *{auto_pub['total_count']}* публикаций отправлены.\n"
+                        f"📝 Текст: `{auto_pub['text'][:50]}{'...' if len(auto_pub['text']) > 50 else ''}`",
+                        reply_markup=get_auto_publish_keyboard()
+                    )
         else:
             logger.error(f"❌ Ошибка автопубликации: {result}")
     except Exception as e:
@@ -1240,7 +1286,7 @@ if __name__ == "__main__":
     logger.info(f"🚀 Бот запущен! Разрешено пользователей: {len(ALLOWED_USERS)}")
     logger.info(f"👥 ID администраторов: {ALLOWED_USERS}")
     logger.info(f"📢 Канал: {CHANNEL_ID}")
-    logger.info(f"⏱ КД между публикациями: {PUBLISH_COOLDOWN_SECONDS} секунд")
+    logger.info(f"⏱ КД между публикациями: {PUBLISH_COOLDOWN_SECONDS} секунд ({PUBLISH_COOLDOWN_SECONDS//60} минут)")
     
     # Запускаем Flask приложение
     port = int(os.getenv("PORT", 5000))
