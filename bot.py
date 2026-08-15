@@ -212,6 +212,69 @@ def delete_message(chat_id, message_id):
         logger.error(f"Ошибка удаления сообщения: {e}")
         return {"ok": False, "error": str(e)}
 
+def promote_chat_member(chat_id, user_id, can_promote=False, can_change_info=False, 
+                        can_post_messages=True, can_edit_messages=True, 
+                        can_delete_messages=True, can_invite_users=True, 
+                        can_restrict_members=True, can_pin_messages=True, 
+                        can_manage_chat=True):
+    """Назначение администратора"""
+    url = f"{BASE_URL}/promoteChatMember"
+    payload = {
+        "chat_id": chat_id,
+        "user_id": user_id,
+        "can_promote": can_promote,
+        "can_change_info": can_change_info,
+        "can_post_messages": can_post_messages,
+        "can_edit_messages": can_edit_messages,
+        "can_delete_messages": can_delete_messages,
+        "can_invite_users": can_invite_users,
+        "can_restrict_members": can_restrict_members,
+        "can_pin_messages": can_pin_messages,
+        "can_manage_chat": can_manage_chat
+    }
+    try:
+        response = requests.post(url, json=payload, timeout=30)
+        result = response.json()
+        if result.get("ok"):
+            logger.info(f"✅ Пользователь {user_id} назначен администратором")
+        else:
+            logger.error(f"❌ Ошибка назначения администратора: {result}")
+        return result
+    except Exception as e:
+        logger.error(f"❌ Ошибка назначения администратора: {e}")
+        return {"ok": False, "error": str(e)}
+
+def get_chat_member(chat_id, user_id):
+    """Получение информации об участнике"""
+    url = f"{BASE_URL}/getChatMember"
+    payload = {
+        "chat_id": chat_id,
+        "user_id": user_id
+    }
+    try:
+        response = requests.post(url, json=payload, timeout=30)
+        return response.json()
+    except Exception as e:
+        logger.error(f"Ошибка получения участника: {e}")
+        return {"ok": False, "error": str(e)}
+
+def get_user_id_by_username(username):
+    """Получение ID пользователя по username"""
+    # Убираем @ если есть
+    if username.startswith("@"):
+        username = username[1:]
+    
+    # Используем getChatMember для получения ID
+    # Но для этого пользователь должен быть в канале
+    # Поэтому сначала проверяем через getChatMember
+    
+    # Альтернативный метод - через forwardMessage
+    # Но проще использовать getChatMember после того как пользователь есть в канале
+    
+    # Возвращаем None, так как прямого способа получить ID по username нет
+    # Пользователь должен быть в канале или ввести ID
+    return None
+
 def format_time(seconds):
     """Форматирование времени"""
     minutes = int(seconds // 60)
@@ -403,12 +466,139 @@ def schedule_auto_unpin(chat_id, auto_pub):
     thread.start()
     logger.info(f"⏱️ Запланировано открепление для {auto_pub['id']}")
 
+# ========== ФУНКЦИЯ ДОБАВЛЕНИЯ АДМИНИСТРАТОРА ==========
+def handle_add_admin(chat_id, user_input):
+    """Обработка добавления администратора"""
+    try:
+        # Пробуем определить, что ввел пользователь - ID или username
+        user_input = user_input.strip()
+        
+        # Если это username (начинается с @)
+        if user_input.startswith("@"):
+            username = user_input[1:]
+            
+            # Пытаемся получить информацию о пользователе
+            # Используем getChatMember с @username (работает только если пользователь в канале)
+            try:
+                # Сначала проверяем, есть ли пользователь в канале
+                member_url = f"{BASE_URL}/getChatMember"
+                member_response = requests.post(
+                    member_url,
+                    json={"chat_id": CHANNEL_ID, "user_id": user_input},
+                    timeout=30
+                )
+                member_result = member_response.json()
+                
+                if member_result.get("ok"):
+                    user_id = member_result["result"]["user"]["id"]
+                    user_info = member_result["result"]["user"]
+                    full_name = user_info.get("first_name", "")
+                    if user_info.get("last_name"):
+                        full_name += f" {user_info['last_name']}"
+                    
+                    # Назначаем администратором
+                    result = promote_chat_member(CHANNEL_ID, user_id)
+                    
+                    if result.get("ok"):
+                        send_message(
+                            chat_id,
+                            f"✅ *Пользователь успешно назначен администратором!*\n\n"
+                            f"👤 Имя: {full_name}\n"
+                            f"🆔 ID: `{user_id}`\n"
+                            f"📱 Username: @{username}\n\n"
+                            f"Пользователь теперь может управлять каналом."
+                        )
+                        logger.info(f"✅ Администратор {user_id} назначен в {CHANNEL_ID}")
+                    else:
+                        error = result.get("description", "Неизвестная ошибка")
+                        send_message(
+                            chat_id,
+                            f"❌ *Ошибка назначения администратора!*\n\n"
+                            f"Причина: {error}\n\n"
+                            f"Убедитесь, что бот имеет право назначать администраторов."
+                        )
+                else:
+                    # Пользователь не в канале, предлагаем ввести ID
+                    send_message(
+                        chat_id,
+                        f"❌ *Пользователь @{username} не найден в канале!*\n\n"
+                        f"Пожалуйста, убедитесь, что:\n"
+                        f"1. Пользователь подписан на канал\n"
+                        f"2. Username введен правильно\n\n"
+                        f"Или отправьте числовой *ID* пользователя."
+                    )
+            except Exception as e:
+                logger.error(f"Ошибка при проверке пользователя: {e}")
+                send_message(
+                    chat_id,
+                    f"❌ *Ошибка при проверке пользователя!*\n\n"
+                    f"Пожалуйста, отправьте числовой *ID* пользователя."
+                )
+        
+        # Если это числовой ID
+        else:
+            try:
+                user_id = int(user_input)
+                
+                # Проверяем, есть ли пользователь в канале
+                member_result = get_chat_member(CHANNEL_ID, user_id)
+                
+                if member_result.get("ok"):
+                    user_info = member_result["result"]["user"]
+                    full_name = user_info.get("first_name", "")
+                    if user_info.get("last_name"):
+                        full_name += f" {user_info['last_name']}"
+                    username = user_info.get("username", "нет username")
+                    
+                    # Назначаем администратором
+                    result = promote_chat_member(CHANNEL_ID, user_id)
+                    
+                    if result.get("ok"):
+                        send_message(
+                            chat_id,
+                            f"✅ *Пользователь успешно назначен администратором!*\n\n"
+                            f"👤 Имя: {full_name}\n"
+                            f"🆔 ID: `{user_id}`\n"
+                            f"📱 Username: @{username}\n\n"
+                            f"Пользователь теперь может управлять каналом."
+                        )
+                        logger.info(f"✅ Администратор {user_id} назначен в {CHANNEL_ID}")
+                    else:
+                        error = result.get("description", "Неизвестная ошибка")
+                        send_message(
+                            chat_id,
+                            f"❌ *Ошибка назначения администратора!*\n\n"
+                            f"Причина: {error}\n\n"
+                            f"Убедитесь, что бот имеет право назначать администраторов."
+                        )
+                else:
+                    error = member_result.get("description", "Пользователь не найден")
+                    send_message(
+                        chat_id,
+                        f"❌ *Пользователь с ID `{user_id}` не найден в канале!*\n\n"
+                        f"Причина: {error}\n\n"
+                        f"Пожалуйста, убедитесь, что пользователь подписан на канал."
+                    )
+            except ValueError:
+                send_message(
+                    chat_id,
+                    f"❌ *Неверный формат!*\n\n"
+                    f"Отправьте либо:\n"
+                    f"• `@username` - если пользователь есть в канале\n"
+                    f"• `123456789` - числовой ID пользователя"
+                )
+    
+    except Exception as e:
+        logger.error(f"Ошибка добавления администратора: {e}")
+        send_message(chat_id, f"❌ *Ошибка:* {str(e)}")
+
 def get_main_keyboard():
     """Главное меню"""
     return {
         "inline_keyboard": [
             [{"text": "📤 Выложить публикацию", "callback_data": "publish"}],
-            [{"text": "🔄 Автопубликации", "callback_data": "auto_publish"}]
+            [{"text": "🔄 Автопубликации", "callback_data": "auto_publish"}],
+            [{"text": "👑 Добавить администратора", "callback_data": "add_admin"}]
         ]
     }
 
@@ -427,6 +617,14 @@ def get_back_keyboard():
     return {
         "inline_keyboard": [
             [{"text": "🔙 Назад", "callback_data": "back_to_auto_menu"}]
+        ]
+    }
+
+def get_back_to_menu_keyboard():
+    """Клавиатура с кнопкой Назад в главное меню"""
+    return {
+        "inline_keyboard": [
+            [{"text": "🔙 Назад в меню", "callback_data": "back_to_menu"}]
         ]
     }
 
@@ -486,7 +684,8 @@ def handle_start(chat_id):
         "👋 *Добро пожаловать в бота управления публикациями!*\n\n"
         "Здесь вы можете:\n"
         "• *Выложить публикацию* в канал с автоматической заменой\n"
-        "• *Настроить автопубликации* - периодическая публикация постов\n\n"
+        "• *Настроить автопубликации* - периодическая публикация постов\n"
+        "• *Добавить администратора* в канал\n\n"
         f"⏱ *Кулдаун между публикациями: {PUBLISH_COOLDOWN_SECONDS//60} минут*\n\n"
         "Выберите действие ниже 👇"
     )
@@ -585,6 +784,66 @@ def handle_list_auto_callback(chat_id):
     
     user_states[chat_id] = "waiting_for_auto_delete"
 
+def handle_add_admin_callback(chat_id):
+    """Обработка кнопки добавления администратора"""
+    if not is_allowed_user(chat_id):
+        send_message(chat_id, "🚫 У вас нет доступа к этому боту.")
+        return
+    
+    # Проверяем, является ли бот администратором
+    try:
+        admins_url = f"{BASE_URL}/getChatAdministrators"
+        admins_response = requests.post(admins_url, json={"chat_id": CHANNEL_ID}, timeout=30)
+        
+        if not admins_response.json().get("ok"):
+            send_message(
+                chat_id,
+                "❌ *Бот не является администратором канала!*\n\n"
+                "Для добавления администраторов бот должен быть администратором с правом назначать администраторов."
+            )
+            return
+        
+        admins = admins_response.json().get("result", [])
+        bot_info = requests.get(f"{BASE_URL}/getMe", timeout=30).json()
+        bot_id = bot_info["result"]["id"]
+        
+        is_admin = any(admin["user"]["id"] == bot_id for admin in admins)
+        
+        if not is_admin:
+            send_message(
+                chat_id,
+                "❌ *Бот не является администратором канала!*\n\n"
+                "Добавьте бота в администраторы канала для использования этой функции."
+            )
+            return
+        
+        # Проверяем права на назначение администраторов
+        bot_admin = next((a for a in admins if a["user"]["id"] == bot_id), None)
+        if bot_admin and not bot_admin.get("can_promote_members", False):
+            send_message(
+                chat_id,
+                "❌ *У бота нет права назначать администраторов!*\n\n"
+                "Дайте боту право 'Назначать администраторов' в настройках."
+            )
+            return
+        
+    except Exception as e:
+        logger.error(f"Ошибка проверки прав: {e}")
+        send_message(chat_id, f"❌ *Ошибка проверки прав:* {str(e)}")
+        return
+    
+    # Устанавливаем состояние ожидания ввода
+    user_states[chat_id] = "waiting_for_admin_input"
+    send_message(
+        chat_id,
+        "👑 *Добавление администратора*\n\n"
+        "Отправьте *username* или *ID* пользователя, которого хотите назначить администратором.\n\n"
+        "• `@username` - если пользователь есть в канале\n"
+        "• `123456789` - числовой ID пользователя\n\n"
+        "Пользователь должен быть подписан на канал.",
+        reply_markup=get_back_to_menu_keyboard()
+    )
+
 def handle_back_to_menu(chat_id):
     """Возврат в главное меню"""
     if chat_id not in user_data:
@@ -632,6 +891,8 @@ def handle_text_message(chat_id, text):
         handle_auto_delete(chat_id, text)
     elif state == "waiting_for_pin_days":
         handle_pin_days(chat_id, text)
+    elif state == "waiting_for_admin_input":
+        handle_add_admin(chat_id, text)
 
 def handle_photo_message(chat_id, photo, caption):
     """Обработка фото сообщений"""
@@ -1244,6 +1505,8 @@ def webhook():
                 handle_create_auto_callback(chat_id)
             elif data == "list_auto":
                 handle_list_auto_callback(chat_id)
+            elif data == "add_admin":
+                handle_add_admin_callback(chat_id)
             elif data == "back_to_menu":
                 handle_back_to_menu(chat_id)
             elif data == "back_to_auto_menu":
