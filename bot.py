@@ -17,7 +17,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ========== КОНФИГУРАЦИЯ ==========
-TOKEN = "8977186531:AAFwl7w9GWT7zDPBWHmTF4KQzD6npHQ8i5U"
+TOKEN = "8701892356:AAEVTrfMrnX7U1V2Gz2SQygccmLolIqUBg8"
 CHANNEL_ID = "@SnapSell350"
 BASE_URL = f"https://api.telegram.org/bot{TOKEN}"
 PUBLISH_COOLDOWN_SECONDS = 300  # 5 минут КД между публикациями
